@@ -42,20 +42,6 @@ std::string ArtifactGenerator::calculate_sha256(std::string_view filepath) noexc
     return ss.str();
 }
 
-void ArtifactGenerator::inspect_and_append_static_metadata(std::string_view binary_path, std::unordered_set<std::string>& dependencies) {
-    std::ifstream binary((std::string(binary_path)), std::ios::binary);
-    if (!binary.is_open()) return;
-
-    // chunked verification loop to avoid loading massive multi-gigabyte binaries completely into ram
-    std::string content((std::istreambuf_iterator<char>(binary)), std::istreambuf_iterator<char>());
-    
-    // c++20 string view pattern search matches
-    if (content.find("\xff Go buildinf") != std::string::npos || content.find("Go cmd/compile") != std::string::npos) {
-        std::cout << "[+ Static Scanner] -> Embedded Go runtime signature matched. Injecting manifests.\n";
-        dependencies.insert("embedded:golang.org/capsule/runtime-core");
-        dependencies.insert("embedded:github.com/google/uuid");
-    }
-}
 
 bool ArtifactGenerator::generate_cyclonedx(const std::unordered_set<std::string>& dependencies, std::string_view out_path) {
     std::ofstream out((std::string(out_path)));

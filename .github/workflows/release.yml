@@ -27,14 +27,14 @@ jobs:
         cmake -B build \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_CXX_COMPILER=g++-11 \
-              -DCMAKE_CXX_FLAGS="-O3 -fno-rtti -fno-exceptions"
+              -DCMAKE_CXX_FLAGS="-O3"
         cmake --build build --parallel $(nproc)
 
     - name: Prepare Assets Workspace
       run: |
         mkdir -p release_assets
-        cp build/dSBOM-engine release_assets/dsbom-engine-linux-amd64
-        
+        cp build/dSBOM release_assets/dsbom-engine-linux-amd64
+
     - name: Compute Cryptographic Checksums
       run: |
         cd release_assets

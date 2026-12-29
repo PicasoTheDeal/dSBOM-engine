@@ -69,7 +69,6 @@ The result is written to `runtime-sbom.json` in the current directory. There are
 
 ## Limitations
 
-- **Do not trust results for Go programs yet.** When the target looks like a Go binary, two components are added without checking that they are present, including `github.com/google/uuid`.
 - **No real versions.** `version` is always `dynamic-runtime`, so the output cannot be matched against CVEs directly.
 - **Containers are not supported.** Files are hashed from the host's view of the path, not the target's.
 - It can only start a new program, not attach to a running one.
@@ -87,7 +86,6 @@ This runs the engine on five small programs in `tests/`: normal linking, `dlopen
 
 ## Next steps
 
-- Remove the hardcoded Go components, or parse the real Go build info
 - Read files through `/proc/<pid>/root` so containers work
 - Look up package names and versions
 - Make the tests check the JSON

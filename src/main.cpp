@@ -99,8 +99,6 @@ void run_tracer_loop(pid_t root_pid, const std::string& target_binary) {
 
     std::cout << "\n[*] target tree execution finished. hardening and analyzing static features...\n";
     
-    // inspect binary disk image for embedded runtime markers (e.g., go)
-    dsbom::ArtifactGenerator::inspect_and_append_static_metadata(target_binary, global_sbom_registry);
     dsbom::ArtifactGenerator::generate_cyclonedx(global_sbom_registry, "runtime-sbom.json");
 }
 
