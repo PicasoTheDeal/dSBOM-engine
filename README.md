@@ -1,194 +1,97 @@
 [![Latest Release](https://img.shields.io/github/v/release/PicasoTheDeal/dSBOM-engine?color=blue)](https://github.com/PicasoTheDeal/dSBOM-engine/releases)
-[![Security Scanning](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/security.yml/badge.svg)](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/security.yml)
-[![Verified Profile](https://img.shields.io/badge/Security-CodeQL_Passed-brightgreen.svg)]()
-[![Vulnerability Audit](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/trivy.yml)
+[![CodeQL](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/security.yml/badge.svg)](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/security.yml)
+[![Trivy](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/trivy.yml/badge.svg)](https://github.com/PicasoTheDeal/dSBOM-engine/actions/workflows/trivy.yml)
 
 # dSBOM-engine
 
-Non-invasive runtime Software Bill of Materials (SBOM) generation engine. The system derives component identity, linkage, and cryptographic integrity assertions natively from the Linux kernel virtual filesystem (VFS) and tracer subsystems, eliminating userspace injection, application instrumentation, or static manifest approximation.
-## 1. Architectural Framework
-### 1.1 Kernel Boundary Interception
+Runs a Linux program under `ptrace`, records the shared libraries it actually loads, and writes them to a CycloneDX-style JSON file with SHA-256 hashes.
 
-The engine isolates and tracks target process hierarchies entirely from the host context using `ptrace(2)`. Address space transparency is maintained through an external, register-level observation loop driven by `PTRACE_SYSCALL` with `PTRACE_O_TRACESYSGOOD` enabled.
+Scanners that only read files can miss libraries opened later with `dlopen`. This watches the program while it runs instead, without injecting code into it.
 
-```bash
+It is a prototype. See [Limitations](#limitations) before relying on the output.
 
-Host Context (dSBOM-engine)
-  │
-  ├──► PTRACE_SYSCALL ──► [Kernel VFS / Syscall Boundary]
-  │                             │
-  │     ┌───────────────────────┴───────────────────────┐
-  │     ▼ (SIGTRAP | 0x80)                              ▼ (/proc/[pid]/root)
-  └─── Decode Registers (orig_rax)               Secure Path Resolution
-        ├── SYS_execve (Reset Ledger)                   └── Chunked mmap()
-        └── SYS_mmap / SYS_mprotect                     └── OpenSSL EVP Stream
-```
+## How it works
 
-<img width="372" height="430" alt="image" src="https://github.com/user-attachments/assets/26a24c4f-2f3d-4db7-b9a4-65797dc50f23" />
+1. The engine forks, and the child asks to be traced and starts the target program.
+2. The engine stops the program at each system call, and follows its forks, clones and execs.
+3. After `mmap`, `mprotect` or `execve`, it reads `/proc/<pid>/maps` and records every file mapped as executable.
+4. When the program and its children have exited, it hashes each file with OpenSSL and writes the JSON.
 
-The tracing state machine decodes the x86-64 register file at every syscall entry-exit boundary to capture lifecycle-critical state changes:
+## Build
 
-    SYS_execve (59) / SYS_execveat (322): Resets the per-task dynamic mapping ledger and initiates a new component lifecycle evaluation.
-
-    SYS_mmap (9): Extracts length, page protection flags (prot), and file descriptors to track valid file-backed virtual memory allocations.
-
-    SYS_mprotect (10): Monitors memory region permission transitions, flag modifications, and write-or-execute (W^X) violations.
-
-### 1.2 Isolated Namespace Translation
-
-To inspect targets inside isolated runtimes (e.g., Docker, Podman, containerd) without cross-boundary data leakage, file I/O operations are routed through the target process's virtual path root:
+You need x86-64 Linux, a C++20 compiler, CMake 3.20+ and the OpenSSL headers.
 
 ```bash
+# Debian / Ubuntu
+sudo apt install build-essential cmake libssl-dev
 
-/proc/[pid]/root/[canonical-internal-path]
+# Arch
+sudo pacman -S --needed base-devel cmake openssl
 ```
-
-The kernel translates this path by traversing the target's mount namespace dentry cache. This structural routing allows the host-resident engine to read targets and runtime shared libraries directly, executing static ELF analysis and verification signatures without performing `setns(2)` or `pivot_root`, keeping host filesystem isolation primitives intact.
-
-### 1.3 Cryptographic Integrity Pipeline
-
-The hashing subsystem implements an allocation-free pipeline centered around a pre-allocated, thread-local OpenSSL `EVP_MD_CTX` context configured for SHA-256.
-
-    Zero Heap Allocation: The execution context is stack-allocated once per worker thread. Intermediate digests are collected directly into a fixed-size buffer and hex-encoded using a constexpr lookup table.
-
-    Page-Aligned Streaming: Files are read sequentially in 64 KiB page-aligned chunks using mmap(2) with MAP_PRIVATE and MADV_SEQUENTIAL hints, minimizing TLB pressure and eliminating runtime userspace buffer allocations.
-
-## 2. Repository Architecture
 
 ```bash
-
-./
-├── CMakeLists.txt              # Unified build configuration
-├── include/                    # Architectural header declarations
-│   ├── artifact_generator.hpp
-│   ├── memory_sniffer.hpp
-│   └── process_spawner.hpp
-├── src/                        # Implementation units
-│   ├── artifact_generator.cpp  # Hashing pipeline & CycloneDX serialization
-│   ├── main.cpp                # ptrace lifecycle engine loop
-│   ├── memory_sniffer.cpp      # /proc/[pid]/maps VMA parsing engine
-│   └── process_spawner.cpp     # Target context & fork synchronization
-├── tests/                      # Validation suites
-│   ├── basic_link.c
-│   ├── dynamic_load.c
-│   ├── fork_tree.c
-│   ├── memory_injections.c
-│   └── stress_syscall.c
-└── run_tests.sh                # Automated orchestration harness
+cmake -B build
+cmake --build build
 ```
 
-## 3. Prerequisites & System Dependencies
-
-    OS: Linux Kernel 5.4+ (Enforcing proper ptrace and user_namespaces interaction semantics).
-
-    Toolchain: GCC 11+ / Clang 13+ fully compliant with the ISO C++20 specification.
-
-    Build Tool: CMake 3.22+.
-
-    Libraries: OpenSSL 1.1.1 or 3.x development headers (libssl-dev).
-
-    Privileges: CAP_SYS_PTRACE is mandatory for tracking target threads. CAP_SYS_ADMIN is required if target workloads inhabit non-descendant user namespaces.
-
-## 4. Compilation Pipeline
-
-Out-of-source compilation is required to protect workspace state.
-Bash
+## Run
 
 ```bash
-# Production Release Build
-cmake -B build \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_CXX_FLAGS="-O3 -fno-rtti -fno-exceptions"
-cmake --build build --parallel $(nproc)
-
-# Debug Build with Tooling Sanitizers
-cmake -B build_debug \
-      -DCMAKE_BUILD_TYPE=Debug \
-      -DENABLE_ASAN=ON \
-      -DENABLE_UBSAN=ON
-cmake --build build_debug
+./build/dSBOM <program> [args...]
 ```
 
-## 5. Deployment Model
-### 5.1 Execution
-
-The engine must run with `CAP_SYS_PTRACE` configured in the ambient set or within an administrative root context:
+For example:
 
 ```bash
-sudo setcap cap_sys_ptrace=ep build/dSBOM-engine
-./build/dSBOM-engine --target /usr/bin/app --output runtime-sbom.json
+./build/dSBOM /usr/bin/ls -la
 ```
 
-### 5.2 Command Line Interface
+The result is written to `runtime-sbom.json` in the current directory. There are no other options. Root is not normally needed, because the engine starts the program itself.
 
-```bash
+## Output
 
-dSBOM-engine --target <binary_path_or_pid>
-             [--output <file>]          # Default: stdout
-             [--timeout <seconds>]      # Hard execution bounds
-             [--include-kernel]         # Force vDSO / vvar tracking
-             [--verbose]                # Syscall telemetry log
-```
-
-### 5.3 Automated Validation Suite
-
-The test harness compiles runtime simulations inside `tests/` to validate edge conditions (aggressive fork storms, runtime library evaluations via `dlopen`, anonymous memory permissions, and high-frequency syscall streams):
-
-```bash
-chmod +x run_tests.sh
-sudo ./run_tests.sh --engine ./build/dSBOM-engine --output-dir ./test_results
-```
-
-## 6. Output Specifications
-
-The system emits fully schema-validated CycloneDX 1.5 JSON records. Component types are verified dynamically based on binary structure (`ET_EXEC` vs `ET_DYN`).
-
-```JSON
-
+```json
 {
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
-  "serialNumber": "urn:uuid:70b16d4f-bb5d-4a3d-bc41-7c1778d6129f",
   "version": 1,
-  "metadata": {
-    "timestamp": "2026-07-03T14:22:01Z",
-    "tools": [
-      {
-        "vendor": "dSBOM",
-        "name": "dSBOM-engine",
-        "version": "0.2.0"
-      }
-    ]
-  },
   "components": [
     {
       "type": "library",
       "name": "libc.so.6",
       "version": "dynamic-runtime",
-      "scope": "required",
-      "hashes": [
-        { "alg": "SHA-256", "content": "9bf40a540836d90c7d46c95eeb222a217597834eea29ab9e537428317c021c3a" }
-      ],
-      "evidence": {
-        "identity": [
-          {
-            "field": "path",
-            "concludedValue": "/usr/lib/libc.so.6",
-            "methods": [
-              {
-                "technique": "ptrace",
-                "confidence": 1.0,
-                "value": "/usr/lib/libc.so.6"
-              }
-            ]
-          }
-        ]
-      }
+      "hashes": [ { "alg": "SHA-256", "content": "<sha256>" } ],
+      "properties": [ { "name": "dsbom:path", "value": "/usr/lib/libc.so.6" } ]
     }
   ]
 }
 ```
 
-## 7. Governance & Licensing
+## Limitations
 
-This project is open-source software licensed strictly under the terms of the **MIT License**. Contributions require adherence to the Developer Certificate of Origin (DCO) via signed commits. Cryptographic verification functions depend on the OpenSSL project under the Apache License 2.0.
+- **Do not trust results for Go programs yet.** When the target looks like a Go binary, two components are added without checking that they are present, including `github.com/google/uuid`.
+- **No real versions.** `version` is always `dynamic-runtime`, so the output cannot be matched against CVEs directly.
+- **Containers are not supported.** Files are hashed from the host's view of the path, not the target's.
+- It can only start a new program, not attach to a running one.
+- It only sees libraries loaded during that run.
+- Tracing stops the program at every system call, so it runs slower.
+- An unreadable file gets the hash value `unknown`, and paths are not JSON-escaped. The output has not been validated against the CycloneDX schema.
+
+## Tests
+
+```bash
+./run_tests.sh
+```
+
+This runs the engine on five small programs in `tests/`: normal linking, `dlopen`, forks, memory permission changes and many system calls. It does not check that the output is correct yet.
+
+## Next steps
+
+- Remove the hardcoded Go components, or parse the real Go build info
+- Read files through `/proc/<pid>/root` so containers work
+- Look up package names and versions
+- Make the tests check the JSON
+
+## License
+
+MIT
